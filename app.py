@@ -11,12 +11,15 @@ import time
 
 import pandas as pd
 import streamlit as st
-from dotenv import load_dotenv
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass  # python-dotenv is optioneel; API key kan ook in de sidebar.
 
 from kvk_client import KvkClient
 from website_checker import WebsiteChecker
-
-load_dotenv()
 
 st.set_page_config(
     page_title="KVK bedrijven zonder website",

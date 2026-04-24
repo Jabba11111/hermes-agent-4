@@ -24,7 +24,12 @@ import sys
 import time
 from pathlib import Path
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv() -> None:
+        """Fallback als python-dotenv niet geïnstalleerd is."""
+        return None
 
 from kvk_client import KvkClient, Vestiging
 from website_checker import WebsiteChecker
