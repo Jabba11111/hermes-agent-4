@@ -1,30 +1,31 @@
 # kvk-zonder-website
 
-CLI-tool die via de **KVK Handelsregister API** bedrijven in een opgegeven
-postcode-range ophaalt en per bedrijf detecteert of er (waarschijnlijk) een
-website is. Bedrijven zonder detecteerbare website worden naar een CSV
-geschreven — handig als leadslijst voor bijvoorbeeld webdesign-uitreach in
-de regio Amsterdam.
+Tool die via de **overheid.io openKVK API** bedrijven in een postcode-range
+of op een wildcard-patroon ophaalt en per bedrijf detecteert of er
+(waarschijnlijk) een website is. Bedrijven zonder detecteerbare website
+zijn bruikbaar als leadslijst voor bv. webdesign-outreach.
 
-## Wat je moet weten voordat je begint
+Beschikbaar als:
+- **GUI** (Streamlit) — `streamlit run app.py`
+- **CLI** — `python main.py …`
 
-1. **De KVK API geeft geen website-veld terug.** Het Handelsregister
-   registreert adres-, vestigings- en eigendomsinformatie, maar geen URLs.
-   Deze tool leidt daarom zelf af of er een website is, via:
-   - een DNS + HTTP check op gokdomeinen (`bedrijfsnaam.nl`, `.com`,
-     `.eu`, `.amsterdam`);
-   - een fallback-zoekopdracht op DuckDuckGo, waarbij bekende directories
-     (KVK, LinkedIn, Facebook, Goudengids, etc.) worden uitgefilterd.
-2. **Dit is een heuristiek, geen waarheid.** Generieke bedrijfsnamen geven
-   onvermijdelijk false positives/negatives. Gebruik de output als
-   *indicatie*, niet als feit.
-3. **Je hebt een KVK API key nodig.** Vraag er één aan op
-   [developers.kvk.nl](https://developers.kvk.nl/). De test-omgeving is
-   gratis en geschikt om het script mee uit te proberen; voor echte data
-   heb je de live-key nodig (abonnement).
-4. **Respecteer rate limits.** De KVK API heeft strikte limieten (test:
-   enkele honderden requests/dag). Grote ranges kunnen dagen duren — zie
-   tip onderaan.
+## Wat je moet weten
+
+1. **openKVK geeft geen website-veld terug.** De tool leidt dat zelf af
+   via:
+   - DNS + HTTP-probe op gokdomeinen (`bedrijfsnaam.nl`, `.com`, `.eu`,
+     `.amsterdam`);
+   - fallback: DuckDuckGo-zoekopdracht met filter op bekende directories
+     (KVK, LinkedIn, Facebook, Goudengids, Google Maps, etc.).
+2. **Dit is een heuristiek, geen waarheid.** Generieke bedrijfsnamen
+   geven onvermijdelijk false positives/negatives. Gebruik de output als
+   *indicatie*.
+3. **Je hebt een overheid.io API key nodig.** Registreren via
+   [overheid.io](https://overheid.io/). Voor openKVK is er een gratis
+   tier.
+4. **Respecteer rate limits** van zowel overheid.io als DuckDuckGo. De
+   slider "pauze tussen website-checks" in de GUI (of `--sleep` in de
+   CLI) geeft je daar controle over.
 
 ## Installatie
 
@@ -33,80 +34,97 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-# vul KVK_API_KEY in .env
+# vul OVERHEID_API_KEY in .env
 ```
 
-## Gebruik
+## GUI
 
 ```bash
-# Heel Amsterdam (1000–1109), alleen hoofdvestigingen:
-python main.py --from 1000 --to 1109 --only-main --out amsterdam.csv
-
-# Alleen Amsterdam-centrum (1011–1019):
-python main.py --from 1011 --to 1019 --out centrum.csv
-
-# Inclusief bedrijven die wél een website hebben (met vlag in CSV):
-python main.py --from 1011 --to 1013 --include-with-website --out centrum-full.csv
-
-# Live KVK-omgeving (vereist productie-key):
-python main.py --from 1011 --to 1012 --env live --out centrum-live.csv
+streamlit run app.py
 ```
 
-### Alle vlaggen
+Opent in de browser op `http://localhost:8501`.
+
+Wat je ziet:
+- Sidebar met API key, keuze tussen **postcode-range** (bv. 1011–1019)
+  of **wildcard-patroon** (bv. `1017*`, `*XD`), en filters (alleen
+  hoofdvestigingen, sleep, max per patroon).
+- Hoofdpaneel: progress bar, live-updating tabel met resultaten, en een
+  **Download CSV**-knop als de scan klaar is.
+
+## CLI
+
+```bash
+# Amsterdam centrum (1011-1019), alleen hoofdvestigingen:
+python main.py --from 1011 --to 1019 --only-main --out centrum.csv
+
+# Losse wildcard-patronen:
+python main.py --postcode "1017*" --out 1017.csv
+python main.py --postcode "*XD" --out xd-bedrijven.csv
+python main.py --postcode "1011*" --postcode "1012*" --out cluster.csv
+
+# Heel Amsterdam:
+python main.py --from 1000 --to 1109 --only-main --out amsterdam.csv
+
+# Inclusief bedrijven mét website (met vlag in CSV):
+python main.py --from 1011 --to 1013 --include-with-website --out centrum-full.csv
+```
+
+### Alle CLI-vlaggen
 
 | Vlag | Default | Omschrijving |
 |---|---|---|
 | `--from` | `1000` | Eerste 4-cijferige postcode in de range |
 | `--to` | `1109` | Laatste 4-cijferige postcode in de range |
+| `--postcode PATROON` | — | Wildcard-patroon (mag meerdere keren); overschrijft `--from/--to` |
 | `--out` | `kvk-zonder-website.csv` | Output-CSV |
-| `--only-main` | off | Alleen hoofdvestigingen (geen neven, geen losse rechtspersonen) |
-| `--include-with-website` | off | Ook bedrijven mét website wegschrijven (met `website_gevonden=ja`) |
+| `--only-main` | off | Alleen hoofdvestigingen |
+| `--include-with-website` | off | Ook bedrijven mét website wegschrijven |
 | `--sleep` | `0.2` | Pauze (sec) tussen website-checks |
-| `--env` | `test` | KVK-omgeving: `test` of `live` |
+| `--max-pages` | — | Veiligheidsnet: max API-pagina's per patroon |
 | `-v` | off | Debug-logging |
 
 ## Output
 
-CSV met de volgende kolommen:
+CSV met de kolommen:
 
 ```
-kvk_nummer, vestigingsnummer, handelsnaam, type,
-straatnaam, huisnummer, postcode, plaats,
+postcode, handelsnaam, type,
+straatnaam, huisnummer, plaats,
+kvk_nummer, vestigingsnummer,
 website_gevonden, website, detectie_methode
 ```
 
-`detectie_methode` is één van:
-- `dns` — een kandidaat-domein (bedrijfsnaam.nl etc.) bestaat én serveert HTML
+`detectie_methode`:
+- `dns` — kandidaat-domein (bedrijfsnaam.nl enz.) bestaat én serveert HTML
 - `search` — DuckDuckGo gaf een niet-directory resultaat terug
 - `none` — niks gevonden → waarschijnlijk geen website
 
-## Postcode-ranges voor Amsterdam
+## Postcode-ranges Amsterdam
 
 | Gebied | Range |
 |---|---|
 | Centrum | 1011–1019 |
+| Noord | 1021–1039 |
 | West | 1051–1059 |
+| Nieuw-West | 1060–1069 |
 | Oud-Zuid | 1071–1083 |
 | Oost | 1091–1099 |
-| Noord | 1021–1039 |
 | Zuidoost | 1101–1108 |
-| Nieuw-West | 1060–1069 |
 | *Heel Amsterdam (grofweg)* | 1000–1109 |
 
-## Tips voor grote runs
+## Tips
 
-- Begin altijd klein (1 postcode) om zeker te zijn dat je KVK-key werkt.
-- Draai de tool in batches per deelgebied — bij een crash/rate-limit hoef
-  je dan alleen de mislukte batch opnieuw te doen.
-- Het script `flush()`t na elke schrijfregel, dus de CSV is tussentijds
-  bruikbaar bij een harde afbreking.
-- Voor serieuze leadslijsten: sanity-check een steekproef handmatig voordat
-  je de hele lijst in gebruik neemt.
+- Begin klein (1 patroon) om te zien of je API-key werkt.
+- De CSV wordt tussentijds weggeschreven (CLI: `flush()` per regel, GUI:
+  dataframe update live), dus afbreken is veilig.
+- Voor serieuze leadslijsten: sanity-check altijd een steekproef handmatig.
 
 ## Juridisch
 
-KVK-data gebruiken voor direct marketing is aan regels gebonden. Check
-[de KVK-voorwaarden](https://www.kvk.nl/voorwaarden/) en houd je aan de
-AVG/telecomwet voor ongevraagde benadering (Bel-me-niet, opt-in e-mail,
-etc.). Deze tool is een hulpmiddel; de juridische verantwoordelijkheid
-voor wat je met de output doet ligt bij jou.
+KVK-data uit openKVK gebruiken voor direct marketing is aan regels
+gebonden. Check de [overheid.io voorwaarden](https://overheid.io/) en
+houd je aan AVG + Telecommunicatiewet voor ongevraagde benadering
+(Bel-me-niet, opt-in e-mail, etc.). Deze tool is een hulpmiddel; de
+juridische verantwoordelijkheid voor wat je met de output doet ligt bij
+jou.

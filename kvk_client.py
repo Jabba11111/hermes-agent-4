@@ -1,6 +1,10 @@
-"""Client voor de KVK Handelsregister Zoeken API.
+"""Client voor de overheid.io openKVK API.
 
-Documentatie: https://developers.kvk.nl/documentation/zoeken-api
+Docs: https://overheid.io/documentatie/openkvk
+
+Authenticatie via de header `ovio-api-key`. Queries ondersteunen wildcards
+(`1011*`, `*XD`) en kunnen beperkt worden op specifieke velden via
+`queryfields[]`.
 """
 
 from __future__ import annotations
@@ -14,18 +18,14 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 log = logging.getLogger(__name__)
 
-BASE_URLS = {
-    "test": "https://api.kvk.nl/test/api/v2",
-    "live": "https://api.kvk.nl/api/v2",
-}
-
-PAGE_SIZE = 100  # maximum toegestaan door de KVK API
+BASE_URL = "https://api.overheid.io/v3/openkvk"
+PAGE_SIZE = 100  # maximum toegestaan door overheid.io
 
 
 @dataclass
 class Vestiging:
     kvk_nummer: str
-    vestigingsnummer: str | None
+    vestigingsnummer: str | None   # subdossiernummer bij overheid.io
     handelsnaam: str
     type: str  # "hoofdvestiging" / "nevenvestiging" / "rechtspersoon"
     straatnaam: str | None
@@ -34,27 +34,50 @@ class Vestiging:
     plaats: str | None
 
     @classmethod
-    def from_resultaat(cls, item: dict) -> "Vestiging":
-        adres = (item.get("adres") or {}).get("binnenlandsAdres") or {}
+    def from_overheid(cls, item: dict) -> "Vestiging":
+        bezoek = item.get("bezoeklocatie") or {}
+        # Type staat niet als los veld maar is af te leiden uit _links.self.href:
+        #   /v3/openkvk/hoofdvestiging-<kvk>-<slug>
+        #   /v3/openkvk/nevenvestiging-<kvk>-<slug>
+        #   /v3/openkvk/rechtspersoon-<kvk>-<slug>
+        href = ((item.get("_links") or {}).get("self") or {}).get("href", "")
+        vtype = ""
+        for kind in ("hoofdvestiging", "nevenvestiging", "rechtspersoon"):
+            if f"/{kind}-" in href:
+                vtype = kind
+                break
+
+        huisnr = bezoek.get("huisnummer")
+        toev = bezoek.get("huisnummertoevoeging")
+        huisnr_str = ""
+        if huisnr is not None:
+            huisnr_str = str(huisnr)
+            if toev:
+                huisnr_str = f"{huisnr_str} {toev}".strip()
+
         return cls(
-            kvk_nummer=item.get("kvkNummer", ""),
-            vestigingsnummer=item.get("vestigingsnummer"),
-            handelsnaam=item.get("naam", ""),
-            type=item.get("type", ""),
-            straatnaam=adres.get("straatnaam"),
-            huisnummer=str(adres.get("huisnummer") or ""),
-            postcode=adres.get("postcode"),
-            plaats=adres.get("plaats"),
+            kvk_nummer=str(item.get("kvknummer", "")),
+            vestigingsnummer=item.get("subdossiernummer"),
+            handelsnaam=item.get("naam") or item.get("handelsnaam") or "",
+            type=vtype,
+            straatnaam=bezoek.get("straat") or bezoek.get("straatnaam"),
+            huisnummer=huisnr_str or None,
+            postcode=bezoek.get("postcode"),
+            plaats=bezoek.get("plaats") or bezoek.get("vestigingsplaats"),
         )
 
 
 class KvkClient:
-    def __init__(self, api_key: str, env: str = "test", timeout: float = 30.0):
-        if env not in BASE_URLS:
-            raise ValueError(f"Onbekende KVK omgeving: {env}")
-        self._base_url = BASE_URLS[env]
+    """Overheid.io openKVK client. Naam 'KvkClient' behouden voor compat."""
+
+    def __init__(self, api_key: str, timeout: float = 30.0):
+        if not api_key:
+            raise ValueError("overheid.io API key is verplicht")
         self._client = httpx.Client(
-            headers={"apikey": api_key, "Accept": "application/json"},
+            headers={
+                "ovio-api-key": api_key,
+                "Accept": "application/hal+json, application/json",
+            },
             timeout=timeout,
         )
 
@@ -73,46 +96,56 @@ class KvkClient:
         wait=wait_exponential(multiplier=1, min=2, max=16),
         retry=retry_if_exception_type((httpx.TransportError, httpx.HTTPStatusError)),
     )
-    def _get(self, path: str, params: dict) -> dict:
-        resp = self._client.get(f"{self._base_url}{path}", params=params)
-        # 429 en 5xx triggeren retry; andere fouten gooien we direct door
+    def _get(self, url: str, params: dict | None = None) -> dict:
+        resp = self._client.get(url, params=params)
         if resp.status_code == 429 or resp.status_code >= 500:
             resp.raise_for_status()
         resp.raise_for_status()
         return resp.json()
 
-    def zoek_op_postcode(
+    def zoek_op_postcode_patroon(
         self,
-        postcode: str,
+        patroon: str,
         *,
         alleen_hoofdvestigingen: bool = False,
+        max_pages: int | None = None,
     ) -> Iterator[Vestiging]:
-        """Itereer over alle vestigingen in een postcode (4 cijfers of 6-tekens)."""
-        pagina = 1
-        while True:
-            params = {
-                "postcode": postcode,
-                "pagina": pagina,
-                "resultatenPerPagina": PAGE_SIZE,
-            }
-            if alleen_hoofdvestigingen:
-                params["type"] = "hoofdvestiging"
+        """Itereer over alle bedrijven met een postcode die matcht op het patroon.
 
-            try:
-                data = self._get("/zoeken", params=params)
-            except httpx.HTTPStatusError as e:
-                if e.response.status_code == 404:
-                    return  # geen resultaten voor deze postcode
-                raise
+        Ondersteunt wildcards: '1011*', '*XD', '10*XD'.
+        """
+        url = BASE_URL
+        params: dict | None = {
+            "query": patroon,
+            "queryfields[]": "bezoeklocatie.postcode",
+            "size": PAGE_SIZE,
+        }
+        page_num = 0
 
-            resultaten = data.get("resultaten") or []
+        while url:
+            page_num += 1
+            if max_pages is not None and page_num > max_pages:
+                log.info("max_pages %s bereikt, stoppen", max_pages)
+                return
+
+            data = self._get(url, params=params)
+            resultaten = (data.get("_embedded") or {}).get("bedrijf") or []
             if not resultaten:
                 return
 
             for item in resultaten:
-                yield Vestiging.from_resultaat(item)
+                vestiging = Vestiging.from_overheid(item)
+                if alleen_hoofdvestigingen and vestiging.type != "hoofdvestiging":
+                    continue
+                yield vestiging
 
-            totaal = data.get("totaal", 0)
-            if pagina * PAGE_SIZE >= totaal:
+            next_link = ((data.get("_links") or {}).get("next") or {}).get("href")
+            if not next_link:
                 return
-            pagina += 1
+
+            # next_link is een path (bv. "/v3/openkvk?...&page=2"); maak absoluut.
+            if next_link.startswith("/"):
+                url = f"https://api.overheid.io{next_link}"
+            else:
+                url = next_link
+            params = None  # volgende URL bevat al alle querystring-parameters
