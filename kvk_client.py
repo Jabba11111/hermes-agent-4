@@ -21,6 +21,20 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://api.overheid.io/v3/openkvk"
 PAGE_SIZE = 100  # maximum toegestaan door overheid.io
 
+# Overheid.io geeft zonder expliciete fields[] slechts een minimale payload
+# (kvknummer + _links). Elk veld / sub-veld dat we willen gebruiken moeten
+# we hier aanvragen.
+DEFAULT_FIELDS = [
+    "naam",
+    "handelsnaam",
+    "subdossiernummer",
+    "bezoeklocatie.straat",
+    "bezoeklocatie.huisnummer",
+    "bezoeklocatie.huisnummertoevoeging",
+    "bezoeklocatie.postcode",
+    "bezoeklocatie.plaats",
+]
+
 
 @dataclass
 class Vestiging:
@@ -118,6 +132,7 @@ class KvkClient:
         params: dict | None = {
             "query": patroon,
             "queryfields[]": "bezoeklocatie.postcode",
+            "fields[]": list(DEFAULT_FIELDS),
             "size": PAGE_SIZE,
         }
         page_num = 0
@@ -132,6 +147,9 @@ class KvkClient:
             resultaten = (data.get("_embedded") or {}).get("bedrijf") or []
             if not resultaten:
                 return
+
+            if page_num == 1 and resultaten:
+                log.debug("Eerste raw item voor patroon %r: %s", patroon, resultaten[0])
 
             for item in resultaten:
                 vestiging = Vestiging.from_overheid(item)
